@@ -877,6 +877,15 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
+        # ``compress_context`` announces through the agent's callback, and a throwaway agent has none:
+        # bind it to the session's stream so a viewer of this conversation hears the phases too.
+        from gateway.session_authorities import active_authority
+        from gateway.session_mutation_compress import announce_compaction_phase
+        _authority = active_authority(self)
+        _live = _authority.sessions.get(session_entry.session_id) if _authority is not None else None
+        if _live is not None:
+            tmp_agent.compaction_callback = (
+                lambda phase, text='': announce_compaction_phase(_live, session_entry.session_id, phase, text))
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.

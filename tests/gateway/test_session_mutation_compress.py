@@ -75,6 +75,20 @@ def run_compress_case(tmp_path, mode, in_place):
                 response = await rpc(ws, method, **params)
                 assert 'result' in response, response
                 return response['result']
+            async def call_recording(method, **params):
+                """``call`` that keeps the event frames that arrived while the method ran.
+
+                ``rpc`` drops everything until the reply, which is exactly where a compression's
+                phases are: published before the receipt commits, so before the answer."""
+                await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
+                during = []
+                async with asyncio.timeout(120):
+                    while True:
+                        frame = json.loads(await ws.recv())
+                        if frame.get('id') == method:
+                            assert 'result' in frame, frame
+                            return frame['result'], during
+                        during.append(frame)
             sid = (await call('session.create', source='cli', request_id='owner', toolsets=[],
                               model='original', provider='custom', base_url=url,
                               safe_mode=mode == 'safe'))['session_id']
@@ -105,7 +119,12 @@ def run_compress_case(tmp_path, mode, in_place):
             # Profile edits cannot replace the session's frozen compression policy.
             changed = dict(cfg, compression={'in_place': not bool(in_place), 'min_tail_user_messages': 1})
             (home / 'config.yaml').write_text(json.dumps(changed))
-            result = await call('session.mutate', **params)
+            result, during = await call_recording('session.mutate', **params)
+            # The viewer was told, on the session's own stream, from start to finish: without the
+            # pair an editor holding its input for the compaction has nothing to show or retire.
+            phases = [frame['params']['payload']['phase'] for frame in during
+                      if frame['params'].get('type') == 'compaction.update']
+            assert phases == ['started', 'done'], during
             assert result['revision'] == before['revision'] + 1
             assert result['execution_generation'] == before['execution_generation'] + 1
             assert result['previous_target_session_id'] == physical
