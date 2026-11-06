@@ -244,7 +244,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             from gateway.session_mutation_compress import prepare_compress
             from gateway.session_mutation_policy import PREPARE
             from gateway.session_local_mcp import prepare_editor_mcp
-            prepare = {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
+            prepare = {'model': prepare_model,
+                       'compress': partial(prepare_compress, viewer_session_id=ref.session_id), **PREPARE,
                        'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers)}[operation]
             prepared = await prepare(authority, live, params['payload'], prepared)
             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
@@ -300,6 +301,13 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     current = authority.db.get_session(ref.session_id)
     owns_projection = current is not None and (
         current['runtime_generation'] == result.get('execution_generation', params.get('expected_generation')))
+    if operation == 'compress' and live is not None:
+        # The other half of the phase pair ``prepare_compress`` opened: the summary is real only once
+        # the receipt committed, and a refused commit retires the row instead of leaving it running.
+        from agent.conversation_compression import COMPACTION_DONE_STATUS
+        from gateway.session_mutation_compress import announce_compaction_phase
+        announce_compaction_phase(live, ref.session_id, 'done' if applied else 'aborted',
+                                  COMPACTION_DONE_STATUS if applied else '')
     if operation == 'compress' and applied and owns_projection and live is not None:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression

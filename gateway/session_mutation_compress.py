@@ -9,6 +9,28 @@ from hermes_state_runtime import RuntimeStoreError
 
 logger = logging.getLogger(__name__)
 
+# The phase frame a viewer acts on (``acp_adapter/gateway_reply.py::_project_compaction`` turns it
+# into ``_meta.hermes.compaction``); the same kind the turn path publishes.
+COMPACTION_EVENT = 'compaction.update'
+
+
+def announce_compaction_phase(live, session_id, phase, text=''):
+    """A manual compression's phase on the session's own stream, where its viewer reads it.
+
+    ``/compress`` summarizes outside ``compress_context`` — a throwaway compressor, no agent — so
+    ``_announce_compression_start`` never runs for it and the agent's ``compaction_callback`` that
+    mirrors it carries no such event. The editor that asked for the compaction was therefore told
+    nothing while it held its input: the row it writes from ``_meta.hermes.compaction`` had no start
+    and no end. Publishing here restores the same contract the automatic path has.
+    """
+    if live is None or not session_id:
+        return
+    try:
+        live.event_stream.publish(session_id, {'phase': str(phase), 'text': str(text or '')},
+                                  event_type=COMPACTION_EVENT)
+    except Exception:  # health: allow BLE001 -- a viewer notice must never fail the compression
+        logger.warning('compaction phase %r not published for %s', phase, session_id, exc_info=True)
+
 
 def compress_request(payload):
     """``session.mutate(compress)`` payload → the shared ``CompressRequest``.
@@ -29,7 +51,7 @@ def compress_request(payload):
     return request
 
 
-async def prepare_compress(authority, live, payload, prepared):
+async def prepare_compress(authority, live, payload, prepared, *, viewer_session_id=None):
     from gateway.session_policy import restore_policy, policy_scope
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
@@ -39,6 +61,10 @@ async def prepare_compress(authority, live, payload, prepared):
     from utils import is_truthy_value
     request = compress_request(payload)
     snapshot = prepared['snapshot']
+    # The phases go to the session the viewer subscribed with. A reset or a rotation moves the
+    # transcript to another row (``snapshot['target']``), and a frame stamped with that row reaches
+    # no watcher of the conversation.
+    viewer = viewer_session_id or snapshot['target']
     policy = restore_policy(snapshot['receipt']['policy'])
     config = policy.config(authority)
     options = config.get('compression') or {}
@@ -89,10 +115,21 @@ async def prepare_compress(authority, live, payload, prepared):
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
             return rejoin_compressed_head_and_tail(compressed, tail), compressor
-    compressed, compressor = await asyncio.to_thread(summarize)
+    # Announced here, not after the summary: the compress itself is the long, silent part, and a
+    # viewer is holding its input for the whole of it.
+    from agent.conversation_compression import COMPACTION_STATUS
+    announce_compaction_phase(live, viewer, 'started', COMPACTION_STATUS)
+    try:
+        compressed, compressor = await asyncio.to_thread(summarize)
+    except BaseException:
+        # Nothing was committed and nothing will be: the row must not outlive the attempt.
+        announce_compaction_phase(live, viewer, 'aborted', '')
+        raise
     # The same report every native /compress prints ("Compressed: N → M messages").
     from agent.manual_compression_feedback import summarize_manual_compression
     if compressed is None:
+        # Nothing removable: retire the announced phase, the committed path below never runs.
+        announce_compaction_phase(live, viewer, 'aborted', '')
         if resident is None and not isinstance(compressor, ContextCompressor):
             await asyncio.to_thread(_end_engine, compressor, snapshot['target'], messages)
         # Nothing removable (a short session keeps every message): main's read-only
