@@ -191,17 +191,21 @@ def _own_roots() -> tuple[Path, ...]:
     ``.hermes`` of its own is therefore an agent home too — the operator's home keeps none, so a
     project of theirs is not swept in by this rule.
     """
-    roots = [Path.home()]
+    roots = []
     state = os.environ.get("HERMES_HOME", "").strip()
     if state:
         roots.append(Path(state))
+    # ``Path.home()`` is deliberately not taken on faith: in a container it is root's home, and
+    # approving every edit there would hand ``/root`` — with whatever a person keeps in it — to a
+    # workspace session. The agent's state root is ``HERMES_HOME``; its home is the one that keeps a
+    # ``.hermes`` of its own.
+    homes = []
     if HOMES_ROOT.is_dir():
         try:
-            for candidate in HOMES_ROOT.iterdir():
-                if (candidate / ".hermes").is_dir():
-                    roots.append(candidate)
+            homes.extend(HOMES_ROOT.iterdir())
         except OSError:
             logger.debug("Could not list the homes under %s", HOMES_ROOT, exc_info=True)
+    roots.extend(candidate for candidate in homes if (candidate / ".hermes").is_dir())
     return tuple(root.expanduser().resolve(strict=False) for root in roots)
 
 

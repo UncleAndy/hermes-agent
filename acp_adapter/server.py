@@ -185,11 +185,8 @@ def _account_usage_meta(agent: Any = None, provider: str | None = None) -> dict[
     zero - and a turn with nothing to send says so in the log, so the next round is settled by evidence.
     """
     try:
-        from agent.account_usage import (
-            _snapshot_from_credits_state,
-            build_nous_credits_snapshot,
-            render_account_usage_lines,
-        )
+        from agent.account_usage import build_nous_credits_snapshot, render_account_usage_lines
+        from agent.account_usage_nous import _snapshot_from_credits_state
     except Exception:
         logger.debug("account usage ▸ imports unavailable", exc_info=True)
         return None

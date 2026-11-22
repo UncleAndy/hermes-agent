@@ -42,6 +42,10 @@ def _agent():
         a = AIAgent(api_key="test-key-1234567890", base_url=_PRIMARY[1], model=_PRIMARY[2], provider=_PRIMARY[0],
                     quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=6)
     a.client = MagicMock()
+    # A Nous turn reads its balance from the raw response, so the fallback leg goes through
+    # ``with_raw_response``; wire it to the same answer rather than to a bare mock.
+    a.client.chat.completions.with_raw_response.create.side_effect = (
+        lambda **kw: SimpleNamespace(headers={}, parse=lambda: a.client.chat.completions.create(**kw)))
     a._cached_system_prompt = "You are helpful."
     a._use_prompt_caching = False
     a._disable_streaming = True

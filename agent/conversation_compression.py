@@ -113,9 +113,15 @@ def _emit_compaction(agent: Any, phase: str, text: str = "") -> None:
         callback(phase, text)
 
 
-def _emit_compaction_done(agent: Any) -> None:
-    """Emit the structured terminal edge for a started compaction."""
-    _emit_compaction(agent, "done", COMPACTION_DONE_STATUS)
+def _emit_compaction_done(agent: Any, *, phase: str = "done") -> None:
+    """Emit the terminal edge of a started compaction.
+
+    *phase* is ``done`` for a compaction that committed and ``aborted`` for one a surface has to
+    retire — a lock contended away, a summary that could not be written. The status line is the
+    same sentence main has always printed on both, because a chat surface learned the outcome
+    there and still does; only a client that acts on the phase needs to tell them apart.
+    """
+    _emit_compaction(agent, phase, COMPACTION_DONE_STATUS if phase == "done" else "")
     status_callback = getattr(agent, "status_callback", None)
     if not status_callback:
         return
@@ -2479,12 +2485,10 @@ class _CompactionLifecycle:
         # cancelled fence) opt in via force_terminal so clients can retire their phase.
         # Failure warnings go through _emit_warning and are never suppressed here.
         if self.status_emitted and (self.commit_status == "committed" or force_terminal):
-            if self.commit_status == "committed":
-                _emit_compaction_done(self._agent)
-            else:
-                # Retiring a phase nobody finished: the surface holding its input has to be let go,
-                # and silence is what would keep it holding.
-                _emit_compaction(self._agent, "aborted", "")
+            # Retiring a phase nobody finished: the surface holding its input has to be let go, and
+            # silence is what would keep it holding. The status line still carries main's sentence.
+            _emit_compaction_done(
+                self._agent, phase="done" if self.commit_status == "committed" else "aborted")
 
 
 class _CompressionLease:

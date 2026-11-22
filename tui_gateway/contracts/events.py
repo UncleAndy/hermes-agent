@@ -349,6 +349,10 @@ class SessionUsagePayload(Payload):
     provider: str | None = None
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    #: The provider's account as labelled lines (``_meta.hermes.accountUsage`` carries the same block
+    #: to an editor). The response hook sees it in the process that made the model call, so the
+    #: figure travels with the frame rather than being re-read on the far side.
+    account_usage: dict[str, JsonValue] | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")

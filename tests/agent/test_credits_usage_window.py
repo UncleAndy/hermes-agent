@@ -1067,17 +1067,23 @@ class TestBlockedResponseCapture:
         assert _chat_completion_capturing_headers(agent, bare, {"model": "m"}) is plain
         assert seen == []
 
-    def test_non_streaming_non_window_keeps_mains_behaviour(self):
-        """Not a usage-window response: nothing is captured. A session not known to be on a window
-        plan (no state yet, or a credit-grant state) keeps main's plain call."""
+    def test_non_streaming_non_window_reads_the_credits_and_nothing_else(self):
+        """Not a usage-window response: this fork still reads the credits, and only them.
+
+        The portal stopped carrying the amounts, so a top-up balance is reported in the
+        ``x-nous-credits-*`` headers alone — and headers live on the raw response. A Nous turn
+        therefore goes through ``with_raw_response`` whether or not the reply is a window plan,
+        captures the credits, and hands back the parsed answer; the rate-limit, model-switch and
+        openrouter captures stay off, since there is no window to read. A client with no raw surface
+        and every other provider keep main's plain call and capture nothing.
+        """
         from agent.chat_completion_headers import _chat_completion_capturing_headers
 
         seen = []
         agent = SimpleNamespace(
             provider="nous", _credits_state=_state(),
             _capture_rate_limits=lambda r: seen.append("rl"), _capture_credits=lambda r: seen.append("credits"),
-            _capture_nous_model_switch=lambda r: seen.append("switch"),
-            _check_openrouter_cache_status=lambda r: seen.append("or"),
+            _capture_nous_model_switch=lambda r: seen.append("switch"), _check_openrouter_cache_status=lambda r: seen.append("or"),
         )
         parsed = SimpleNamespace(choices=[])
         grant = {**_window_headers(), "x-nous-credits-denominator-kind": "subscription_cap"}
@@ -1086,15 +1092,24 @@ class TestBlockedResponseCapture:
             client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
                 with_raw_response=SimpleNamespace(create=lambda **kw: raw), create=lambda **kw: None)))
             assert _chat_completion_capturing_headers(agent, client, {"model": "m"}) is parsed
-        assert seen == []
+        assert seen == ["credits", "credits", "credits"]
 
-        plain = SimpleNamespace(choices=["plain"])
+        # The gate is the provider, not the plan: a state that is absent or a credit grant still
+        # takes the raw path, because that is where the balance is.
         known = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-            with_raw_response=SimpleNamespace(create=lambda **kw: pytest.fail("non-window: plain call")),
-            create=lambda **kw: plain)))
+            with_raw_response=SimpleNamespace(create=lambda **kw: SimpleNamespace(headers={}, parse=lambda: parsed)),
+            create=lambda **kw: pytest.fail("a bare call cannot see the balance"))))
+        seen.clear()
         for state in (None, _state(denominator_kind="subscription_cap")):
             agent._credits_state = state
-            assert _chat_completion_capturing_headers(agent, known, {"model": "m"}) is plain
+            assert _chat_completion_capturing_headers(agent, known, {"model": "m"}) is parsed
+        assert seen == ["credits", "credits"]
+
+        # No raw surface: main's plain call, nothing captured.
+        seen.clear()
+        plain = SimpleNamespace(choices=["plain"])
+        bare = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: plain)))
+        assert _chat_completion_capturing_headers(agent, bare, {"model": "m"}) is plain
         assert seen == []
 
     def test_response_is_usage_window(self):

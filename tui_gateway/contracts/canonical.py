@@ -254,6 +254,9 @@ class SessionStats(Result):
     provider: str
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    #: The provider's account as labelled lines; the same block ``_meta.hermes.accountUsage`` carries
+    #: to an editor. It rides the frame because only the process that made the model call saw it.
+    account_usage: dict[str, JsonValue] | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

@@ -169,6 +169,9 @@ def test_a_home_that_keeps_hermes_state_is_an_agent_home(tmp_path, monkeypatch):
     workspace = tmp_path / "project"
     workspace.mkdir()
     monkeypatch.setattr("acp_adapter.edit_approval.HOMES_ROOT", homes)
+    # The suite's temp root is the parent of ``tmp_path``, so the temp-directory branch of the rule
+    # would approve anything here and this check would never reach the homes it is about.
+    monkeypatch.setattr("acp_adapter.edit_approval.tempfile.gettempdir", lambda: str(tmp_path / "no-temp"))
 
     def approved(path: Path) -> bool:
         return should_auto_approve_edit(
