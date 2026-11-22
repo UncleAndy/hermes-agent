@@ -62,15 +62,34 @@ class _Policy:
         return self._config
 
 
-class _Db:
+class _Conversation:
+    """The stored transcript as the storage interface hands it back: message objects."""
+
     def __init__(self, messages):
-        self.messages = messages
+        self._messages = messages
 
-    def get_messages_as_conversation(self, session_id):
-        return list(self.messages)
+    def read_conversation(self, session_id, *args, **kwargs):
+        return [SimpleNamespace(as_openai_message=lambda m=m: dict(m)) for m in self._messages]
 
-    def get_session(self, session_id):
-        return None
+
+class _Sessions:
+    """Session rows; ``generation`` decides whether this turn owns the projection."""
+
+    def __init__(self, generation=None):
+        self._generation = generation
+
+    def get(self, session_id):
+        if self._generation is None:
+            return None
+        return SimpleNamespace(runtime_generation=self._generation, system_prompt=None, tool_pin=None)
+
+
+class _Store:
+    """Just enough of the persistence handle ``prepare_compress`` reads."""
+
+    def __init__(self, messages, generation=None):
+        self.messages = _Conversation(messages)
+        self.sessions = _Sessions(generation)
 
 
 def _live(stream=None):
@@ -84,7 +103,7 @@ def _phases(stream):
 
 def _authority(messages):
     runtime = ('model-1', {'base_url': '', 'api_key': 'k', 'provider': 'p', 'api_mode': ''})
-    return SimpleNamespace(db=_Db(messages), profile_id='default',
+    return SimpleNamespace(db=None, persistence=_Store(messages), profile_id='default',
                            runner=SimpleNamespace(_resolve_session_agent_runtime=lambda **kwargs: runtime))
 
 
@@ -147,7 +166,7 @@ def test_the_commit_closes_the_row_it_opened(monkeypatch):
 
     monkeypatch.setattr(session_usage, 'note_compression', lambda *args, **kwargs: None)
     monkeypatch.setattr(session_mutations, '_project_committed', lambda *args, **kwargs: None)
-    authority = SimpleNamespace(db=SimpleNamespace(get_session=lambda session_id: {'runtime_generation': 3}),
+    authority = SimpleNamespace(persistence=_Store([], generation=3),
                                 runner=SimpleNamespace(_evict_cached_agent=lambda route: None))
     ref = SimpleNamespace(session_id='stored-1')
     result = {'execution_generation': 3}

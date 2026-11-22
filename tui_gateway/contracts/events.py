@@ -280,7 +280,7 @@ class PersistedTurn(Payload):
 
 class MessageCompletePayload(Payload):
     """``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /
-    ``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text`` only) /
+    ``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /
     ``compute_host_bridge`` (``text`` + ``status``)."""
 
     text: str | JsonValue = ""
@@ -300,6 +300,8 @@ class MessageCompletePayload(Payload):
     error_surface: ErrorSurface | None = None
     partial: bool | None = None
     persisted_turn: PersistedTurn | None = None
+    #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
+    paused: bool | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -349,6 +351,10 @@ class SessionUsagePayload(Payload):
     provider: str | None = None
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    #: The provider's account as labelled lines (``_meta.hermes.accountUsage`` carries the same block
+    #: to an editor). The response hook sees it in the process that made the model call, so the
+    #: figure travels with the frame rather than being re-read on the far side.
+    account_usage: dict[str, JsonValue] | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -719,7 +725,7 @@ class PreviewOpenPayload(Payload):
 
 
 class PreviewClosePayload(Payload):
-    """``tools/preview_tool.py`` / ``tools/close_preview_tool.py``; ``url`` '' closes every tab."""
+    """``tools/preview_tool.py``; ``url`` '' closes every tab."""
 
     url: str = ""
 
