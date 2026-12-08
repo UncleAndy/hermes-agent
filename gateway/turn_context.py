@@ -21,7 +21,7 @@ class TurnContext:
     # Scheduled heartbeats are proactive work, not replies to the source message that
     # registered the watch.  Their routine delivery surfaces stay quiet.
     scheduled_heartbeat: bool = False
-    _run_still_current: Callable[[], bool] = None  # type: ignore[assignment]
+    _run_still_current: Callable[[], bool] = field(default=lambda: True)
     _live_status_adapter: Any = None
     _live_status_mode: str = "off"
     _thinking_enabled: bool = False
@@ -102,6 +102,7 @@ class TurnContext:
     _step_callback_sync: Optional[Callable] = None
     _event_callback_sync: Optional[Callable] = None
     _status_callback_sync: Optional[Callable] = None
+    _compaction_callback_sync: Optional[Callable] = None
     # Slack-native task cards (opt-in); ID-bearing callbacks correlate start/complete by call ID
     # --- Slack-native task-card progress (opt-in; #29483) ------------------ True when the Slack adapter's
     # ``native_task_cards_enabled()`` opt-in is set for this turn's platform. The ID-bearing lifecycle

@@ -37,7 +37,7 @@ class SummaryModel(CatalogModel):
 
 
 # The managed_workers=True rows live in test_session_mutation_compress_managed.py: every turn
-# spawns a fresh agent.managed_worker interpreter (~5-7 s x 17 turns per row), and all five rows
+# spawns a fresh agent.managed_worker interpreter (~5-7 s x 10 turns per row), and all five rows
 # in one file ran ~360 s, over the per-file cap.
 @pytest.mark.parametrize(('mode', 'in_place'), [('normal', True), ('normal', False), ('safe', None)])
 def test_compress_preserves_configured_history_and_admission_owner(tmp_path, mode, in_place):
@@ -60,7 +60,7 @@ def run_compress_case(tmp_path, mode, in_place):
                       'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
         'platform_toolsets': {'cli': []},
         'compression': {'protect_first_n': 1, 'protect_last_n': 2,
-                        'min_tail_user_messages': 8, 'in_place': in_place if in_place is not None else False}}
+                        'min_tail_user_messages': 6, 'in_place': in_place if in_place is not None else False}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}}
@@ -75,9 +75,26 @@ def run_compress_case(tmp_path, mode, in_place):
                 response = await rpc(ws, method, **params)
                 assert 'result' in response, response
                 return response['result']
+            async def call_recording(method, **params):
+                """``call`` that keeps the event frames that arrived while the method ran.
+
+                ``rpc`` drops everything until the reply, which is exactly where a compression's
+                phases are: published before the receipt commits, so before the answer."""
+                await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
+                during = []
+                async with asyncio.timeout(120):
+                    while True:
+                        frame = json.loads(await ws.recv())
+                        if frame.get('id') == method:
+                            assert 'result' in frame, frame
+                            return frame['result'], during
+                        during.append(frame)
             sid = (await call('session.create', source='cli', request_id='owner', toolsets=[],
                               model='original', provider='custom', base_url=url,
                               safe_mode=mode == 'safe'))['session_id']
+            created = await call('session.resume', session_id=sid)
+            await call('session.mutate', session_id=sid, request_id='name', operation='rename',
+                       payload={'title': 'Named chat'}, expected_revision=created['revision'])
             physical = sid
             if in_place is True:
                 initial = await call('session.resume', session_id=sid)
@@ -94,7 +111,11 @@ def run_compress_case(tmp_path, mode, in_place):
                     return row and row[0] == 'terminal'
                 await async_wait_until(terminal, timeout=30, what=f'{text} terminal')
                 return await call('session.resume', session_id=sid)
-            history_count = 16
+            # The configured tail (6) must beat what a leaked profile edit (tail=1) still keeps by
+            # token budget (~4 user turns), and leave older turns to compress: 9 turns do both.
+            # Safe mode ignores the profile, keeps one tail turn and runs each turn in a fresh
+            # managed worker (~2 s each): 4 turns already leave history to compress.
+            history_count = 4 if mode == 'safe' else 9
             for i in range(history_count):
                 before = await turn('HISTORY_' + str(i))
             params = dict(session_id=sid, request_id='compress', operation='compress', payload={},
@@ -102,7 +123,12 @@ def run_compress_case(tmp_path, mode, in_place):
             # Profile edits cannot replace the session's frozen compression policy.
             changed = dict(cfg, compression={'in_place': not bool(in_place), 'min_tail_user_messages': 1})
             (home / 'config.yaml').write_text(json.dumps(changed))
-            result = await call('session.mutate', **params)
+            result, during = await call_recording('session.mutate', **params)
+            # The viewer was told, on the session's own stream, from start to finish: without the
+            # pair an editor holding its input for the compaction has nothing to show or retire.
+            phases = [frame['params']['payload']['phase'] for frame in during
+                      if frame['params'].get('type') == 'compaction.update']
+            assert phases == ['started', 'done'], during
             assert result['revision'] == before['revision'] + 1
             assert result['execution_generation'] == before['execution_generation'] + 1
             assert result['previous_target_session_id'] == physical
@@ -147,6 +173,11 @@ def run_compress_case(tmp_path, mode, in_place):
                                   (branch['branched_session_id'],)).fetchall() == [(result['target_session_id'],)]
                 archived = db.execute('SELECT count(*) FROM messages WHERE session_id=? AND active=0 AND compacted=1', (physical,)).fetchone()[0]
                 assert (archived > 0) is effective_in_place
+                # A rotation moves the conversation's name onto its live segment, as automatic
+                # compression does (the in-place row reset first, so it never carried one).
+                if not effective_in_place:
+                    titled = db.execute('SELECT id FROM sessions WHERE title=?', ('Named chat',)).fetchall()
+                    assert titled == [(result['target_session_id'],)]
                 if mode != 'normal':
                     assert not db.execute("SELECT execution_id FROM worker_executions WHERE status!='terminal'").fetchall()
                     journals = list((home / 'worker-outboxes').rglob('pending.json'))

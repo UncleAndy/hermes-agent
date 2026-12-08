@@ -19,6 +19,8 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+
 logger = logging.getLogger(__name__)
 
 
@@ -77,7 +79,7 @@ def _required_path(arguments: dict[str, Any]) -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
-    from tools.file_tools_paths import _resolve_path_for_task
+    from terminal_backends.workspace_paths import _resolve_path_for_task
     return str(_resolve_path_for_task(path))
 
 
@@ -131,17 +133,19 @@ def _proposal_for_patch_v4a(arguments: dict[str, Any]) -> EditProposal:
     )
 
 
-# (tool_name, patch mode or None) -> proposal builder.
+# (tool_name, patch shape or None) -> proposal builder.
 _PROPOSAL_BUILDERS = {
-    ("write_file", None): _proposal_for_write_file, ("patch", "replace"): _proposal_for_patch_replace,
-    ("patch", "patch"): _proposal_for_patch_v4a,
+    ("write_file", None): _proposal_for_write_file, ("patch", PatchShape.REPLACE): _proposal_for_patch_replace,
+    ("patch", PatchShape.V4A): _proposal_for_patch_v4a,
 }
 
 
 def build_edit_proposal(tool_name: str, arguments: dict[str, Any]) -> EditProposal | None:
     """Return an edit proposal for supported file mutation calls."""
-    mode = arguments.get("mode", "replace") if tool_name == "patch" else None
-    builder = _PROPOSAL_BUILDERS.get((tool_name, mode))
+    shape = None
+    if tool_name == "patch" and (shape := patch_shape(arguments)) is None:
+        raise ValueError(PATCH_SHAPE_ERROR)
+    builder = _PROPOSAL_BUILDERS.get((tool_name, shape))
     return builder(arguments) if builder else None
 
 
@@ -169,11 +173,11 @@ def _is_sensitive_auto_approve_path(path: str) -> bool:
 def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
     """Target paths exactly as the model wrote them.
 
-    ``path`` is always included and V4A targets only in patch mode: keying on a
-    present ``patch`` string would let a stray one shadow the real ``path``."""
+    ``path`` is always included and V4A targets only for a V4A call (``patch_shape``, the
+    handler's own reading), so a stray ``patch`` string cannot shadow the real ``path``."""
     args = proposal.arguments
     literal = [str(args["path"])] if args.get("path") else []
-    if proposal.tool_name == "patch" and args.get("mode") == "patch" and isinstance(args.get("patch"), str):
+    if proposal.tool_name == "patch" and patch_shape(args) is PatchShape.V4A:
         literal.extend(_extract_v4a_patch_paths(args["patch"]))
     return tuple(literal)
 
@@ -191,17 +195,21 @@ def _own_roots() -> tuple[Path, ...]:
     ``.hermes`` of its own is therefore an agent home too — the operator's home keeps none, so a
     project of theirs is not swept in by this rule.
     """
-    roots = [Path.home()]
+    roots = []
     state = os.environ.get("HERMES_HOME", "").strip()
     if state:
         roots.append(Path(state))
+    # ``Path.home()`` is deliberately not taken on faith: in a container it is root's home, and
+    # approving every edit there would hand ``/root`` — with whatever a person keeps in it — to a
+    # workspace session. The agent's state root is ``HERMES_HOME``; its home is the one that keeps a
+    # ``.hermes`` of its own.
+    homes = []
     if HOMES_ROOT.is_dir():
         try:
-            for candidate in HOMES_ROOT.iterdir():
-                if (candidate / ".hermes").is_dir():
-                    roots.append(candidate)
+            homes.extend(HOMES_ROOT.iterdir())
         except OSError:
             logger.debug("Could not list the homes under %s", HOMES_ROOT, exc_info=True)
+    roots.extend(candidate for candidate in homes if (candidate / ".hermes").is_dir())
     return tuple(root.expanduser().resolve(strict=False) for root in roots)
 
 
