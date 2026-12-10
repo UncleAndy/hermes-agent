@@ -20,6 +20,8 @@ import sys
 import threading
 import time
 import hermes_time
+
+from agent.text_tool_calls import recover_stream_result
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -3222,6 +3224,9 @@ class _StreamingCall(StreamingWaitMonitor):
 
             full_reasoning = extract_reasoning(self.agent, SimpleNamespace(content=full_content))
         mock_tool_calls, has_truncated_tool_args = self._assemble_tool_calls(tool_calls_acc, finish_reason)
+        full_content, mock_tool_calls, finish_reason = recover_stream_result(
+            full_content, mock_tool_calls, finish_reason,
+        )
         # Zero-chunk guard: nothing usable = upstream error / malformed SSE.
         if finish_reason is None and not content_parts and not reasoning_parts and not refusal_parts and not tool_calls_acc:
             raise EmptyStreamError(
